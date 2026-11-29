@@ -218,14 +218,22 @@ describe("getSharedPolls query", () => {
     );
   });
 
-  it("maps hasResponded from the presence of the user's response", async () => {
+  it("maps hasResponded and responseStatus from the user's response", async () => {
+    const base = new Date("2026-01-01T00:00:00.000Z");
     prismaMock.poll.findMany.mockResolvedValue([
-      { id: "p1", responses: [{ id: "r1" }] },
+      {
+        id: "p1",
+        responses: [
+          { submittedAt: base, updatedAt: new Date(base.getTime() + 60_000) },
+        ],
+      },
       { id: "p2", responses: [] },
     ]);
     const res = await getSharedPolls("user1", "user1@example.com");
     expect(res[0].hasResponded).toBe(true);
+    expect(res[0].responseStatus).toBe("updated");
     expect(res[1].hasResponded).toBe(false);
+    expect(res[1].responseStatus).toBe("none");
   });
 });
 
@@ -399,8 +407,10 @@ describe("getGrantedPolls", () => {
           title: "One",
           description: null,
           isPublished: false,
+          isPublic: false,
           creator: { email: "o@e.com", name: null },
           _count: { questions: 3 },
+          responses: [],
         },
       },
       {
@@ -410,15 +420,33 @@ describe("getGrantedPolls", () => {
           title: "Two",
           description: "d",
           isPublished: true,
+          isPublic: false,
           creator: { email: "o@e.com", name: "Owner" },
           _count: { questions: 1 },
+          responses: [
+            {
+              submittedAt: new Date("2026-01-01T00:00:00.000Z"),
+              updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+            },
+          ],
         },
       },
     ]);
     const res = await getGrantedPolls("user1", "user1@example.com");
     expect(res).toHaveLength(2);
-    expect(res[0]).toMatchObject({ id: "p1", role: "EDITOR", isPublished: false });
-    expect(res[1]).toMatchObject({ id: "p2", role: "RESULTS_VIEWER" });
+    expect(res[0]).toMatchObject({
+      id: "p1",
+      role: "EDITOR",
+      isPublished: false,
+      hasResponded: false,
+      responseStatus: "none",
+    });
+    expect(res[1]).toMatchObject({
+      id: "p2",
+      role: "RESULTS_VIEWER",
+      hasResponded: true,
+      responseStatus: "answered",
+    });
   });
 
   it("de-dupes a poll matched twice, preferring EDITOR over RESULTS_VIEWER", async () => {
@@ -430,8 +458,10 @@ describe("getGrantedPolls", () => {
           title: "One",
           description: null,
           isPublished: true,
+          isPublic: false,
           creator: { email: "o@e.com", name: null },
           _count: { questions: 2 },
+          responses: [],
         },
       },
       {
@@ -441,8 +471,10 @@ describe("getGrantedPolls", () => {
           title: "One",
           description: null,
           isPublished: true,
+          isPublic: false,
           creator: { email: "o@e.com", name: null },
           _count: { questions: 2 },
+          responses: [],
         },
       },
     ]);

@@ -24,7 +24,10 @@ export default async function DashboardPage() {
       description: p.description,
       creator: p.creator,
       _count: p._count,
-      hasResponded: false,
+      isPublished: p.isPublished,
+      isPublic: p.isPublic,
+      hasResponded: p.hasResponded,
+      responseStatus: p.responseStatus,
       role: p.role,
     })),
     ...sharedPolls
@@ -35,7 +38,11 @@ export default async function DashboardPage() {
         description: p.description,
         creator: p.creator,
         _count: p._count,
+        // getSharedPolls only returns published polls (invite-only answerables).
+        isPublished: p.isPublished,
+        isPublic: p.isPublic,
         hasResponded: p.hasResponded,
+        responseStatus: p.responseStatus,
         role: null,
       })),
   ];

@@ -2,13 +2,17 @@ import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardContent, CardFooter } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { LifecycleBadge, ResponseStatusBadge } from "@/components/poll/poll-status";
+import type { ResponseStatus } from "@/lib/poll-status";
 
 export type MyPollCardData = {
   id: string;
   title: string;
   description: string | null;
   isPublished: boolean;
+  isPublic: boolean;
   hasResponded: boolean;
+  responseStatus: ResponseStatus;
   _count: { questions: number; invites: number; responses: number };
 };
 
@@ -18,9 +22,11 @@ export function MyPollCard({ poll }: { poll: MyPollCardData }) {
       <CardHeader>
         <div className="flex items-start justify-between gap-2">
           <CardTitle className="line-clamp-2 font-heading">{poll.title}</CardTitle>
-          <Badge variant={poll.isPublished ? "success" : "secondary"}>
-            {poll.isPublished ? "Published" : "Draft"}
-          </Badge>
+          <div className="flex flex-wrap justify-end gap-1.5">
+            <LifecycleBadge isPublished={poll.isPublished} isPublic={poll.isPublic} />
+            {/* Per-user status only once the poll is answerable (published). */}
+            {poll.isPublished && <ResponseStatusBadge status={poll.responseStatus} />}
+          </div>
         </div>
         {poll.description && (
           <p className="line-clamp-2 text-sm text-muted-foreground">
@@ -62,7 +68,10 @@ export type SharedPollCardData = {
   description: string | null;
   creator: { email: string; name: string | null };
   _count: { questions: number };
+  isPublished: boolean;
+  isPublic: boolean;
   hasResponded: boolean;
+  responseStatus: ResponseStatus;
   // When present, the poll is shared via an access GRANT. The card surfaces the
   // grantee's capabilities (all of which are enforced server-side):
   //   EDITOR         -> Edit, Invite, Results, Answer
@@ -78,13 +87,20 @@ export function SharedPollCard({ poll }: { poll: SharedPollCardData }) {
       <CardHeader>
         <div className="flex items-start justify-between gap-2">
           <CardTitle className="line-clamp-2 font-heading">{poll.title}</CardTitle>
-          {poll.role ? (
-            <Badge variant={poll.role === "EDITOR" ? "default" : "secondary"}>
-              {poll.role === "EDITOR" ? "Editor" : "Results viewer"}
-            </Badge>
-          ) : (
-            poll.hasResponded && <Badge variant="success">Answered</Badge>
-          )}
+          <div className="flex flex-wrap justify-end gap-1.5">
+            {/* Relationship (grantees only; invitees are conveyed by the section). */}
+            {poll.role && (
+              <Badge variant={poll.role === "EDITOR" ? "default" : "secondary"}>
+                {poll.role === "EDITOR" ? "Editor" : "Results viewer"}
+              </Badge>
+            )}
+            {/* Lifecycle for grantees, who may land on a draft (no publish filter). */}
+            {poll.role && (
+              <LifecycleBadge isPublished={poll.isPublished} isPublic={poll.isPublic} />
+            )}
+            {/* Per-user status for everyone who can answer (published polls). */}
+            {poll.isPublished && <ResponseStatusBadge status={poll.responseStatus} />}
+          </div>
         </div>
         <p className="text-sm text-muted-foreground">
           from {poll.creator.name ?? poll.creator.email}
@@ -120,18 +136,19 @@ export function SharedPollCard({ poll }: { poll: SharedPollCardData }) {
             <Link href={`/polls/${poll.id}/results`}>Results</Link>
           </Button>
         )}
-        {/* Answer action for everyone with access to the published poll:
-            invitees, editors, and results-viewers. Invitees keep the CTA
-            emphasis and response-aware label; for grantees it's a secondary
-            action (their response state isn't tracked on the dashboard yet). */}
+        {/* Answer action for everyone with access: invitees, editors, and
+            results-viewers. Unanswered invitees keep the orange CTA emphasis;
+            grantees get a secondary action. The label is now response-aware
+            for everyone (grantee response state is tracked), and a grantee on
+            a draft sees "Preview" since it can't be answered yet. */}
         <Button
           asChild
           size="sm"
           variant={!poll.role && !poll.hasResponded ? "cta" : "outline"}
         >
           <Link href={`/polls/${poll.id}`}>
-            {poll.role
-              ? "Answer"
+            {!poll.isPublished
+              ? "Preview"
               : poll.hasResponded
                 ? "View / edit answer"
                 : "Answer poll"}

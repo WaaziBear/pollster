@@ -2,8 +2,10 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { requireUser } from "@/lib/auth-guards";
 import { getPollForRespondent, getVisibleComments } from "@/lib/queries/polls";
+import { deriveResponseStatus } from "@/lib/poll-status";
 import { AnswerForm, type AnswerFormQuestion } from "@/components/poll/answer-form";
 import { QuestionComments } from "@/components/poll/question-comments";
+import { ResponseStatusBadge } from "@/components/poll/poll-status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
@@ -63,7 +65,9 @@ export default async function PollRespondPage({
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-bold font-heading tracking-tight">{poll.title}</h1>
           {isPreview && <Badge variant="secondary">Draft preview</Badge>}
-          {existingResponse && <Badge variant="success">Answered</Badge>}
+          {existingResponse && (
+            <ResponseStatusBadge status={deriveResponseStatus(existingResponse)} />
+          )}
         </div>
         {poll.description && (
           <p className="text-muted-foreground">{poll.description}</p>

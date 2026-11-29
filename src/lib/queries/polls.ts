@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import type { SessionUser } from "@/lib/auth-guards";
 import { requireResultsAccess } from "@/lib/auth-guards";
 import { displayNameFromEmail } from "@/lib/utils";
+import { deriveResponseStatus, type ResponseStatus } from "@/lib/poll-status";
 import type { CommentVisibility } from "@prisma/client";
 
 /** Polls created by the user, with counts for the dashboard cards. */
@@ -10,11 +11,12 @@ export async function getMyPolls(userId: string) {
     where: { creatorId: userId },
     include: {
       _count: { select: { questions: true, invites: true, responses: true } },
-      // Whether the owner has answered their own (published) poll — drives the
-      // Answer vs "View / update answer" CTA on the dashboard card.
+      // The owner's own response to their (published) poll — drives the
+      // Answer vs "View / update answer" CTA and the per-user status badge.
+      // Timestamps let us distinguish "Answered" from "Answer updated".
       responses: {
         where: { respondentId: userId },
-        select: { id: true },
+        select: { submittedAt: true, updatedAt: true },
       },
     },
     orderBy: { updatedAt: "desc" },
@@ -23,6 +25,7 @@ export async function getMyPolls(userId: string) {
   return polls.map((p) => ({
     ...p,
     hasResponded: p.responses.length > 0,
+    responseStatus: deriveResponseStatus(p.responses[0]),
   }));
 }
 
@@ -48,7 +51,7 @@ export async function getSharedPolls(userId: string, email: string) {
       _count: { select: { questions: true } },
       responses: {
         where: { respondentId: userId },
-        select: { id: true },
+        select: { submittedAt: true, updatedAt: true },
       },
     },
     orderBy: { createdAt: "desc" },
@@ -57,6 +60,7 @@ export async function getSharedPolls(userId: string, email: string) {
   return polls.map((p) => ({
     ...p,
     hasResponded: p.responses.length > 0,
+    responseStatus: deriveResponseStatus(p.responses[0]),
   }));
 }
 
@@ -65,9 +69,14 @@ export type GrantedPoll = {
   title: string;
   description: string | null;
   isPublished: boolean;
+  isPublic: boolean;
   creator: { email: string; name: string | null };
   _count: { questions: number };
   role: "EDITOR" | "RESULTS_VIEWER";
+  // Per-viewer response state — previously impossible on granted polls because
+  // the viewer's own Response was never fetched (dashboard hardcoded false).
+  hasResponded: boolean;
+  responseStatus: ResponseStatus;
 };
 
 /**
@@ -94,8 +103,15 @@ export async function getGrantedPolls(
           title: true,
           description: true,
           isPublished: true,
+          isPublic: true,
           creator: { select: { email: true, name: true } },
           _count: { select: { questions: true } },
+          // The viewer's own response, so granted cards show accurate
+          // answered/updated state (the previously-hardcoded gap).
+          responses: {
+            where: { respondentId: userId },
+            select: { submittedAt: true, updatedAt: true },
+          },
         },
       },
     },
@@ -111,7 +127,13 @@ export async function getGrantedPolls(
       }
       continue;
     }
-    byPoll.set(g.poll.id, { ...g.poll, role: g.role });
+    const { responses, ...pollFields } = g.poll;
+    byPoll.set(g.poll.id, {
+      ...pollFields,
+      role: g.role,
+      hasResponded: responses.length > 0,
+      responseStatus: deriveResponseStatus(responses[0]),
+    });
   }
   return Array.from(byPoll.values());
 }
