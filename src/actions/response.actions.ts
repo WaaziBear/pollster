@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { getSessionUser, canAccessPoll } from "@/lib/auth-guards";
 import { submitResponseSchema, type SubmitResponseInput } from "@/lib/validation/response";
@@ -165,33 +166,44 @@ export async function submitResponseAction(
     return fail("Please fix the highlighted answers.", fieldErrors);
   }
 
-  // Upsert response + replace answers atomically.
-  const responseId = await prisma.$transaction(async (tx) => {
-    const response = await tx.response.upsert({
-      where: { pollId_respondentId: { pollId, respondentId: user.id } },
-      create: { pollId, respondentId: user.id },
-      update: {},
-    });
+  // Build the nested answer payload once (shared by the create + update
+  // branches of the upsert below).
+  const answersCreate: Prisma.AnswerUncheckedCreateWithoutResponseInput[] =
+    toPersist.map((va) => ({
+      questionId: va.questionId,
+      textValue: va.textValue,
+      numberValue: va.numberValue,
+      comment: va.comment,
+      selectedOptions: va.optionIds.length
+        ? {
+            create: va.optionIds.map((optionId, i) => ({
+              optionId,
+              rank: va.ranked ? i + 1 : null,
+            })),
+          }
+        : undefined,
+    }));
 
-    // Clear previous answers (edit-in-place), then recreate.
-    await tx.answer.deleteMany({ where: { responseId: response.id } });
-
-    for (const va of toPersist) {
-      await tx.answer.create({
-        data: {
-          responseId: response.id,
-          questionId: va.questionId,
-          textValue: va.textValue,
-          numberValue: va.numberValue,
-          comment: va.comment,
-          selectedOptions: va.optionIds.length
-            ? { create: va.optionIds.map((optionId, i) => ({ optionId, rank: va.ranked ? i + 1 : null })) }
-            : undefined,
-        },
-      });
-    }
-    return response.id;
+  // Single nested upsert: create the response (or clear its previous answers)
+  // and insert all answers (+ selected options) in ONE batched write. Prisma
+  // wraps the nested writes in its own server-side transaction, so edit-in-place
+  // stays atomic — WITHOUT an interactive $transaction whose per-answer
+  // round-trips blew the 5s interactive-transaction budget on a remote
+  // (cross-region Neon) database and failed with P2028 (transaction closed).
+  const response = await prisma.response.upsert({
+    where: { pollId_respondentId: { pollId, respondentId: user.id } },
+    create: {
+      pollId,
+      respondentId: user.id,
+      answers: { create: answersCreate },
+    },
+    update: {
+      // Edit-in-place: wipe prior answers, then recreate, in one nested write.
+      answers: { deleteMany: {}, create: answersCreate },
+    },
+    select: { id: true },
   });
+  const responseId = response.id;
 
   revalidatePath(`/polls/${pollId}`);
   revalidatePath(`/polls/${pollId}/results`);

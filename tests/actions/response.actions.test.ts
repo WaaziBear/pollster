@@ -6,14 +6,12 @@ const guardsMock = vi.hoisted(() => ({
   canAccessPoll: vi.fn(),
 }));
 
-const txMock = vi.hoisted(() => ({
-  response: { upsert: vi.fn() },
-  answer: { deleteMany: vi.fn(), create: vi.fn() },
-}));
-
+// The action now persists via a SINGLE nested `prisma.response.upsert` (no
+// interactive $transaction / per-answer create loop — that blew the 5s
+// interactive-transaction budget on a remote DB and failed with P2028).
 const prismaMock = vi.hoisted(() => ({
   poll: { findUnique: vi.fn() },
-  $transaction: vi.fn(),
+  response: { upsert: vi.fn() },
 }));
 
 vi.mock("@/lib/auth-guards", () => guardsMock);
@@ -23,6 +21,29 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import { submitResponseAction } from "@/actions/response.actions";
 
 const user = { id: "user-invitee", email: "invitee@example.com" };
+
+// --- Helpers ----------------------------------------------------------------
+
+type AnswerCreate = {
+  questionId: string;
+  textValue: string | null;
+  numberValue: number | null;
+  comment: string | null;
+  selectedOptions?: { create: { optionId: string; rank: number | null }[] };
+};
+
+/** The nested answers payload passed to the single response.upsert call. */
+function answersCreated(): AnswerCreate[] {
+  const arg = prismaMock.response.upsert.mock.calls[0][0] as {
+    create: { answers: { create: AnswerCreate[] } };
+  };
+  return arg.create.answers.create;
+}
+
+/** The persisted payload for a single question's answer. */
+function createDataFor(questionId: string): AnswerCreate | undefined {
+  return answersCreated().find((a) => a.questionId === questionId);
+}
 
 // A poll containing one question of every supported type.
 function buildPoll(overrides: Partial<Record<string, unknown>> = {}) {
@@ -69,12 +90,7 @@ beforeEach(() => {
   guardsMock.getSessionUser.mockResolvedValue(user);
   guardsMock.canAccessPoll.mockResolvedValue({ allowed: true, isOwner: false });
   prismaMock.poll.findUnique.mockResolvedValue(buildPoll());
-  txMock.response.upsert.mockResolvedValue({ id: "resp1" });
-  txMock.answer.deleteMany.mockResolvedValue({ count: 0 });
-  txMock.answer.create.mockResolvedValue({});
-  prismaMock.$transaction.mockImplementation(async (cb: (tx: unknown) => unknown) =>
-    cb(txMock)
-  );
+  prismaMock.response.upsert.mockResolvedValue({ id: "resp1" });
 });
 
 describe("submitResponseAction - authentication & authorization", () => {
@@ -95,7 +111,7 @@ describe("submitResponseAction - authentication & authorization", () => {
     });
     expect(res).toMatchObject({ ok: false, error: "Not authorized to answer this poll." });
     // Must not attempt to persist anything.
-    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    expect(prismaMock.response.upsert).not.toHaveBeenCalled();
   });
 
   it("prevents answering an unpublished poll when not the owner", async () => {
@@ -122,8 +138,9 @@ describe("submitResponseAction - server-side answer validation", () => {
       ],
     });
     expect(res.ok).toBe(true);
-    // One answer.create per answered question.
-    expect(txMock.answer.create).toHaveBeenCalledTimes(4);
+    // One nested answer-create per answered question, in a single upsert write.
+    expect(prismaMock.response.upsert).toHaveBeenCalledTimes(1);
+    expect(answersCreated()).toHaveLength(4);
   });
 
   it("rejects a single-choice answer with more than one selection", async () => {
@@ -133,7 +150,7 @@ describe("submitResponseAction - server-side answer validation", () => {
     });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.fieldErrors?.["q-single"]).toBeTruthy();
-    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    expect(prismaMock.response.upsert).not.toHaveBeenCalled();
   });
 
   it("rejects an option id that does not belong to the question", async () => {
@@ -191,13 +208,6 @@ describe("submitResponseAction - server-side answer validation", () => {
 });
 
 describe("submitResponseAction - comments", () => {
-  function createDataFor(questionId: string) {
-    const call = txMock.answer.create.mock.calls.find(
-      (c) => (c[0] as { data: { questionId: string } }).data.questionId === questionId
-    );
-    return call?.[0].data;
-  }
-
   it("persists a trimmed comment alongside a valued answer", async () => {
     const res = await submitResponseAction({
       pollId: "poll1",
@@ -205,8 +215,8 @@ describe("submitResponseAction - comments", () => {
     });
     expect(res.ok).toBe(true);
     const data = createDataFor("q-text");
-    expect(data.comment).toBe("good q");
-    expect(data.textValue).toBe("hello");
+    expect(data?.comment).toBe("good q");
+    expect(data?.textValue).toBe("hello");
   });
 
   it("persists a comment-only row for an otherwise-empty optional question", async () => {
@@ -216,11 +226,11 @@ describe("submitResponseAction - comments", () => {
     });
     expect(res.ok).toBe(true);
     const data = createDataFor("q-text");
-    expect(data.comment).toBe("just a note");
-    expect(data.textValue).toBeNull();
-    expect(data.numberValue).toBeNull();
+    expect(data?.comment).toBe("just a note");
+    expect(data?.textValue).toBeNull();
+    expect(data?.numberValue).toBeNull();
     // No options for a comment-only row.
-    expect(data.selectedOptions).toBeUndefined();
+    expect(data?.selectedOptions).toBeUndefined();
   });
 
   it("stores NULL comment when none is provided", async () => {
@@ -230,7 +240,7 @@ describe("submitResponseAction - comments", () => {
     });
     expect(res.ok).toBe(true);
     const data = createDataFor("q-rating");
-    expect(data.comment).toBeNull();
+    expect(data?.comment).toBeNull();
   });
 
   it("does NOT persist a row for an empty optional question with a blank comment", async () => {
@@ -239,8 +249,8 @@ describe("submitResponseAction - comments", () => {
       answers: [{ questionId: "q-text", comment: "   " }],
     });
     expect(res.ok).toBe(true);
-    // Nothing to persist -> no answer.create calls.
-    expect(txMock.answer.create).not.toHaveBeenCalled();
+    // Nothing to persist -> the upsert carries zero answer-create rows.
+    expect(answersCreated()).toHaveLength(0);
   });
 
   it("a comment ALONE does not satisfy a required question", async () => {
@@ -258,20 +268,12 @@ describe("submitResponseAction - comments", () => {
     });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.fieldErrors?.["q-req"]).toBeTruthy();
-    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    expect(prismaMock.response.upsert).not.toHaveBeenCalled();
   });
 });
 
 
 describe("submitResponseAction - MULTI_CHOICE ranking", () => {
-  // Find the answer.create payload persisted for a given question.
-  function createDataFor(questionId: string) {
-    const call = txMock.answer.create.mock.calls.find(
-      (c) => (c[0] as { data: { questionId: string } }).data.questionId === questionId
-    );
-    return call?.[0].data;
-  }
-
   it("persists NULL rank for a non-ranked multi-choice question", async () => {
     const res = await submitResponseAction({
       pollId: "poll1",
@@ -279,7 +281,7 @@ describe("submitResponseAction - MULTI_CHOICE ranking", () => {
     });
     expect(res.ok).toBe(true);
     const data = createDataFor("q-multi");
-    expect(data.selectedOptions.create).toEqual([
+    expect(data?.selectedOptions?.create).toEqual([
       { optionId: "m2", rank: null },
       { optionId: "m1", rank: null },
     ]);
@@ -306,7 +308,7 @@ describe("submitResponseAction - MULTI_CHOICE ranking", () => {
     });
     expect(res.ok).toBe(true);
     const data = createDataFor("q-ranked");
-    expect(data.selectedOptions.create).toEqual([
+    expect(data?.selectedOptions?.create).toEqual([
       { optionId: "r3", rank: 1 },
       { optionId: "r1", rank: 2 },
       { optionId: "r2", rank: 3 },
@@ -334,7 +336,7 @@ describe("submitResponseAction - MULTI_CHOICE ranking", () => {
     });
     expect(res.ok).toBe(true);
     const data = createDataFor("q-ranked");
-    expect(data.selectedOptions.create).toEqual([
+    expect(data?.selectedOptions?.create).toEqual([
       { optionId: "r2", rank: 1 },
       { optionId: "r1", rank: 2 },
     ]);
