@@ -143,18 +143,69 @@ function renderAnswerCell(
   }
 }
 
-export function buildResultsWorkbook({
-  poll,
-  results,
-  comments,
-  responses,
-}: BuildResultsWorkbookInput): ExcelJS.Workbook {
-  const wb = new ExcelJS.Workbook();
-  wb.creator = "Pollster";
-  wb.created = new Date();
+/* -------------------------------------------------------------------------- */
+/* Excel sheet-name safety.                                                    */
+/* Rules: <=31 chars; none of : \ / ? * [ ]; no leading/trailing apostrophe;   */
+/* unique case-insensitively within a workbook.                                */
 
+const ILLEGAL_SHEET_CHARS = /[:\\/?*[\]]/g;
+
+/** Strip Excel-illegal characters, collapse whitespace, clamp to 31. Never empty. */
+export function sanitizeSheetName(raw: string): string {
+  const cleaned = raw.replace(ILLEGAL_SHEET_CHARS, " ").replace(/\s+/g, " ").trim();
+  const noApos = cleaned.replace(/^'+|'+$/g, "").trim();
+  return (noApos || "Poll").slice(0, 31).trim() || "Poll";
+}
+
+/**
+ * A `<=31`-char sheet name unique (case-insensitively) against `used`. Appends
+ * " (2)", " (3)", ... and truncates the base to stay within 31 chars. Mutates
+ * `used` with the chosen name (lower-cased).
+ */
+export function uniqueSheetName(base: string, used: Set<string>): string {
+  const first = sanitizeSheetName(base);
+  if (!used.has(first.toLowerCase())) {
+    used.add(first.toLowerCase());
+    return first;
+  }
+  for (let n = 2; ; n++) {
+    const suffix = ` (${n})`;
+    const candidate = sanitizeSheetName(first.slice(0, 31 - suffix.length)) + suffix;
+    if (!used.has(candidate.toLowerCase())) {
+      used.add(candidate.toLowerCase());
+      return candidate;
+    }
+  }
+}
+
+/** Paired, de-duplicated names for one poll's Summary + Responses sheets. */
+function pollSheetNames(
+  title: string,
+  position: number,
+  used: Set<string>
+): { summary: string; responses: string } {
+  const base = `${position}. ${sanitizeSheetName(title)}`;
+  const summary = uniqueSheetName(base, used);
+  const dataSuffix = " (data)";
+  const responses = uniqueSheetName(
+    base.slice(0, 31 - dataSuffix.length) + dataSuffix,
+    used
+  );
+  return { summary, responses };
+}
+
+/**
+ * Add one poll's Summary + Responses sheets to an EXISTING workbook, under the
+ * provided sheet names. This is the shared renderer behind both the single-poll
+ * workbook and the multi-poll workbook — there is no second layout.
+ */
+export function addResultsSheets(
+  wb: ExcelJS.Workbook,
+  { poll, results, comments, responses }: BuildResultsWorkbookInput,
+  sheetNames: { summary: string; responses: string }
+): void {
   // ----- Summary sheet ------------------------------------------------------
-  const summary = wb.addWorksheet("Summary");
+  const summary = wb.addWorksheet(sheetNames.summary);
   summary.addRow([poll.title]);
   summary.getRow(1).font = { bold: true, size: 14 };
   summary.addRow([]);
@@ -211,7 +262,7 @@ export function buildResultsWorkbook({
   });
 
   // ----- Responses sheet ----------------------------------------------------
-  const responsesSheet = wb.addWorksheet("Responses");
+  const responsesSheet = wb.addWorksheet(sheetNames.responses);
   // ANONYMOUS: per-respondent comment columns are forbidden (de-anonymizing).
   const includeComments = poll.commentVisibility !== "ANONYMOUS";
 
@@ -238,6 +289,94 @@ export function buildResultsWorkbook({
     }
     responsesSheet.addRow(row);
   }
+}
+
+/**
+ * Single-poll workbook: a fresh workbook with "Summary" + "Responses" sheets.
+ * Thin wrapper over addResultsSheets so the existing export + its tests are
+ * unchanged.
+ */
+export function buildResultsWorkbook(
+  input: BuildResultsWorkbookInput
+): ExcelJS.Workbook {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "Pollster";
+  wb.created = new Date();
+  addResultsSheets(wb, input, { summary: "Summary", responses: "Responses" });
+  return wb;
+}
+
+/** Each entry is one poll, same per-poll shape as the single-poll builder. */
+export type MultiPollWorkbookInput = BuildResultsWorkbookInput;
+
+/**
+ * Multi-poll workbook: an optional leading "Index" sheet, then a Summary +
+ * Responses sheet PER poll (reusing addResultsSheets), with safe, de-duplicated
+ * sheet names. Each poll keeps its own commentVisibility.
+ *
+ * `meta.requested` / `meta.skipped` feed the Index export-summary line so the
+ * user can see, inside the file, that some requested polls were skipped.
+ */
+export function buildMultiPollWorkbook(
+  polls: MultiPollWorkbookInput[],
+  opts: {
+    includeIndex?: boolean;
+    meta?: { requested?: number; skipped?: number };
+  } = {}
+): ExcelJS.Workbook {
+  const includeIndex = opts.includeIndex ?? true;
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "Pollster";
+  wb.created = new Date();
+
+  const used = new Set<string>();
+  if (includeIndex) used.add("index");
+
+  // Pre-compute names so the Index can reference the exact per-poll sheet names.
+  const named = polls.map((p, i) => ({
+    input: p,
+    names: pollSheetNames(p.poll.title, i + 1, used),
+  }));
+
+  if (includeIndex) {
+    const index = wb.addWorksheet("Index");
+    index.addRow(["Pollster — combined results"]);
+    index.getRow(1).font = { bold: true, size: 14 };
+
+    const requested = opts.meta?.requested ?? polls.length;
+    const skipped = opts.meta?.skipped ?? 0;
+    const bits = [`${polls.length} poll${polls.length === 1 ? "" : "s"} exported`];
+    if (skipped > 0) bits.push(`${skipped} skipped (no access)`);
+    bits.push(`${requested} requested`);
+    index.addRow([bits.join(" · ")]);
+    index.addRow([`Generated ${new Date().toISOString()}`]);
+    index.addRow([]);
+
+    const header = index.addRow([
+      "#",
+      "Poll",
+      "Questions",
+      "Responses",
+      "Comment visibility",
+      "Summary sheet",
+      "Responses sheet",
+    ]);
+    header.font = { bold: true };
+
+    named.forEach((n, i) => {
+      index.addRow([
+        i + 1,
+        n.input.poll.title,
+        n.input.results.questions.length,
+        n.input.responses.length,
+        n.input.poll.commentVisibility,
+        n.names.summary,
+        n.names.responses,
+      ]);
+    });
+  }
+
+  for (const n of named) addResultsSheets(wb, n.input, n.names);
 
   return wb;
 }

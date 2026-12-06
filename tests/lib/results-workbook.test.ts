@@ -2,6 +2,9 @@ import { describe, it, expect } from "vitest";
 import ExcelJS from "exceljs";
 import {
   buildResultsWorkbook,
+  buildMultiPollWorkbook,
+  sanitizeSheetName,
+  uniqueSheetName,
   type BuildResultsWorkbookInput,
   type CommentVisibility,
 } from "@/lib/export/results-workbook";
@@ -332,5 +335,134 @@ describe("buildResultsWorkbook — serialized ANONYMOUS workbook", () => {
     // The comment author identity must not leak in any form.
     expect(summaryCells.join("|")).not.toContain("u-alice");
     expect(summaryCells.join("|")).not.toContain("alice (#");
+  });
+});
+
+
+// --- Sheet-name safety ------------------------------------------------------
+
+describe("sanitizeSheetName", () => {
+  it("strips Excel-illegal characters and collapses whitespace", () => {
+    expect(sanitizeSheetName("Sales: Q4 / Region [East]?")).toBe(
+      "Sales Q4 Region East"
+    );
+    expect(sanitizeSheetName("a\\b*c")).toBe("a b c");
+  });
+
+  it("clamps to 31 chars and never returns empty", () => {
+    expect(sanitizeSheetName("x".repeat(40))).toHaveLength(31);
+    expect(sanitizeSheetName("")).toBe("Poll");
+    expect(sanitizeSheetName("   ")).toBe("Poll");
+    expect(sanitizeSheetName("[]:*?")).toBe("Poll");
+  });
+});
+
+describe("uniqueSheetName", () => {
+  it("de-duplicates case-insensitively within <=31 chars", () => {
+    const used = new Set<string>();
+    expect(uniqueSheetName("Report", used)).toBe("Report");
+    expect(uniqueSheetName("report", used)).toBe("report (2)");
+    expect(uniqueSheetName("REPORT", used)).toBe("REPORT (3)");
+    for (const name of used) expect(name.length).toBeLessThanOrEqual(31);
+  });
+
+  it("truncates a long base to make room for the dedupe suffix", () => {
+    const used = new Set<string>();
+    const long = "L".repeat(40);
+    const a = uniqueSheetName(long, used);
+    const b = uniqueSheetName(long, used);
+    expect(a).toHaveLength(31);
+    expect(b.endsWith(" (2)")).toBe(true);
+    expect(b.length).toBeLessThanOrEqual(31);
+  });
+});
+
+// --- Multi-poll workbook ----------------------------------------------------
+
+describe("buildMultiPollWorkbook", () => {
+  function pollInput(
+    title: string,
+    commentVisibility: CommentVisibility
+  ): BuildResultsWorkbookInput {
+    return {
+      poll: { title, commentVisibility },
+      results: { ...results, title },
+      comments: commentsInput(commentVisibility),
+      responses,
+    };
+  }
+
+  it("emits an Index sheet + a Summary and Responses sheet per poll", () => {
+    const wb = buildMultiPollWorkbook([
+      pollInput("Team Survey", "EVERYONE"),
+      pollInput("Sales: Q4 / Region [East]", "EDITORS"),
+    ]);
+
+    const names = wb.worksheets.map((w) => w.name);
+    expect(names[0]).toBe("Index"); // index first
+    expect(wb.worksheets).toHaveLength(1 + 2 * 2);
+
+    // Per-poll names are numbered, sanitized, and paired.
+    expect(names).toContain("1. Team Survey");
+    expect(names).toContain("1. Team Survey (data)");
+    expect(names).toContain("2. Sales Q4 Region East");
+    expect(names).toContain("2. Sales Q4 Region East (data)");
+  });
+
+  it("Index lists each poll with its question/response counts and sheet names", () => {
+    const wb = buildMultiPollWorkbook(
+      [pollInput("Team Survey", "EVERYONE")],
+      { meta: { requested: 3, skipped: 2 } }
+    );
+    const flat = flattenSheet(wb.getWorksheet("Index")!);
+    expect(flat).toContain("Team Survey");
+    expect(flat.join("|")).toContain("1 poll exported");
+    expect(flat.join("|")).toContain("2 skipped (no access)");
+    expect(flat.join("|")).toContain("3 requested");
+    // Comment-visibility column surfaces each poll's own mode.
+    expect(flat).toContain("EVERYONE");
+  });
+
+  it("honors EACH poll's commentVisibility independently in one workbook", () => {
+    const wb = buildMultiPollWorkbook([
+      pollInput("Open Poll", "EVERYONE"),
+      pollInput("Secret Poll", "ANONYMOUS"),
+    ]);
+
+    const openHeader = headerOf(wb.getWorksheet("1. Open Poll (data)")!);
+    const secretHeader = headerOf(wb.getWorksheet("2. Secret Poll (data)")!);
+
+    // EVERYONE poll keeps comment columns; ANONYMOUS poll omits them.
+    expect(openHeader.some((h) => h.endsWith(" comment"))).toBe(true);
+    expect(secretHeader.some((h) => h.endsWith(" comment"))).toBe(false);
+    expect(secretHeader).toHaveLength(4 + results.questions.length);
+
+    // The anonymous poll must not leak per-respondent comment text.
+    const secretCells = flattenSheet(wb.getWorksheet("2. Secret Poll (data)")!);
+    expect(secretCells).not.toContain("alice note");
+    expect(secretCells).not.toContain("bob note");
+  });
+
+  it("de-duplicates sheet names for identical poll titles", () => {
+    const wb = buildMultiPollWorkbook([
+      pollInput("Weekly Check-in", "EDITORS"),
+      pollInput("Weekly Check-in", "EDITORS"),
+    ]);
+    const names = wb.worksheets.map((w) => w.name);
+    // Numeric prefix keeps the two polls' sheets distinct.
+    expect(names).toContain("1. Weekly Check-in");
+    expect(names).toContain("2. Weekly Check-in");
+    // All names unique (case-insensitively) and within Excel's 31-char limit.
+    const lower = names.map((n) => n.toLowerCase());
+    expect(new Set(lower).size).toBe(names.length);
+    for (const n of names) expect(n.length).toBeLessThanOrEqual(31);
+  });
+
+  it("omits the Index sheet when includeIndex is false", () => {
+    const wb = buildMultiPollWorkbook([pollInput("Solo", "EDITORS")], {
+      includeIndex: false,
+    });
+    expect(wb.getWorksheet("Index")).toBeUndefined();
+    expect(wb.worksheets).toHaveLength(2);
   });
 });

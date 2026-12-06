@@ -1,7 +1,12 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth-guards";
 import { getMyPolls, getSharedPolls, getGrantedPolls } from "@/lib/queries/polls";
-import { MyPollCard, SharedPollCard, type SharedPollCardData } from "@/components/poll/poll-card";
+import {
+  SharedPollCard,
+  type SharedPollCardData,
+  type MyPollCardData,
+} from "@/components/poll/poll-card";
+import { MyPollsExportGrid } from "@/components/poll/my-polls-export-grid";
 import { Button } from "@/components/ui/button";
 import { Inbox, PlusCircle } from "lucide-react";
 
@@ -16,6 +21,18 @@ export default async function DashboardPage() {
 
   // Merge grant-based and invite-based shared polls, de-duplicated by poll id.
   // A grant takes precedence (role-aware CTA) over an invite for the same poll.
+  // Serializable card data for the client export grid (drops Dates/relations).
+  const myPollCards: MyPollCardData[] = myPolls.map((p) => ({
+    id: p.id,
+    title: p.title,
+    description: p.description,
+    isPublished: p.isPublished,
+    isPublic: p.isPublic,
+    hasResponded: p.hasResponded,
+    responseStatus: p.responseStatus,
+    _count: p._count,
+  }));
+
   const grantedIds = new Set(grantedPolls.map((p) => p.id));
   const sharedWithMe: SharedPollCardData[] = [
     ...grantedPolls.map((p) => ({
@@ -75,11 +92,7 @@ export default async function DashboardPage() {
             }
           />
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {myPolls.map((p) => (
-              <MyPollCard key={p.id} poll={p} />
-            ))}
-          </div>
+          <MyPollsExportGrid polls={myPollCards} />
         )}
       </section>
 

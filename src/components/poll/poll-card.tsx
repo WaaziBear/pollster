@@ -2,8 +2,10 @@ import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardContent, CardFooter } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { LifecycleBadge, ResponseStatusBadge } from "@/components/poll/poll-status";
 import type { ResponseStatus } from "@/lib/poll-status";
+import { cn } from "@/lib/utils";
 
 export type MyPollCardData = {
   id: string;
@@ -16,16 +18,43 @@ export type MyPollCardData = {
   _count: { questions: number; invites: number; responses: number };
 };
 
-export function MyPollCard({ poll }: { poll: MyPollCardData }) {
+export function MyPollCard({
+  poll,
+  selectable = false,
+  selected = false,
+  onSelectedChange,
+}: {
+  poll: MyPollCardData;
+  /** When true, renders a selection checkbox for the bulk Excel export. */
+  selectable?: boolean;
+  selected?: boolean;
+  onSelectedChange?: (checked: boolean) => void;
+}) {
   return (
-    <Card className="group flex flex-col hover:border-primary/40 hover:shadow-md">
+    <Card
+      className={cn(
+        "group flex flex-col hover:border-primary/40 hover:shadow-md",
+        // Selected state is NOT color-only: a checked box + count also convey it.
+        selected && "border-primary ring-2 ring-primary/40"
+      )}
+    >
       <CardHeader>
-        <div className="flex items-start justify-between gap-2">
-          <CardTitle className="line-clamp-2 font-heading">{poll.title}</CardTitle>
-          <div className="flex flex-wrap justify-end gap-1.5">
-            <LifecycleBadge isPublished={poll.isPublished} isPublic={poll.isPublic} />
-            {/* Per-user status only once the poll is answerable (published). */}
-            {poll.isPublished && <ResponseStatusBadge status={poll.responseStatus} />}
+        <div className="flex items-start gap-2">
+          {selectable && (
+            <Checkbox
+              checked={selected}
+              onCheckedChange={(v) => onSelectedChange?.(v === true)}
+              aria-label={`Select "${poll.title}" for export`}
+              className="mt-1"
+            />
+          )}
+          <div className="flex flex-1 items-start justify-between gap-2">
+            <CardTitle className="line-clamp-2 font-heading">{poll.title}</CardTitle>
+            <div className="flex flex-wrap justify-end gap-1.5">
+              <LifecycleBadge isPublished={poll.isPublished} isPublic={poll.isPublic} />
+              {/* Per-user status only once the poll is answerable (published). */}
+              {poll.isPublished && <ResponseStatusBadge status={poll.responseStatus} />}
+            </div>
           </div>
         </div>
         {poll.description && (
