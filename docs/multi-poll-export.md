@@ -83,11 +83,23 @@ New route `src/app/(app)/polls/export/route.ts` (`runtime = "nodejs"`):
 
 ### 4. Selection UI
 
-Checkboxes on the **My Polls** dashboard cards + a toolbar bulk action
-(`Select all` / `Clear` / `Export selected`). Built as a client component
-`MyPollsExportGrid` wrapping the existing `MyPollCard` (which gains optional
-`selectable` / `selected` / `onSelectedChange` props). Owners always have
-results access, so their selections never skip.
+Checkboxes on the dashboard cards in **both** sections, with one selection
+shared across them so a single export can mix owned and shared polls:
+
+- **My Polls**: every card is selectable (owners always have results access).
+- **Shared With Me**: only polls the viewer holds a **grant** on (EDITOR or
+  RESULTS_VIEWER) are selectable. Invite-only shares have no results access, so
+  they get no checkbox rather than a choice that would be silently skipped. The
+  rule lives in `isSharedPollExportable` (`poll-card.tsx`, server-safe) and the
+  route still re-checks every id.
+
+`ExportSelectionProvider` (client, `my-polls-export-grid.tsx`) wraps both
+sections and holds the selection; `ExportSelectionToolbar` is one bulk-action
+bar (`Select all` / `Clear` / `Export selected`) that is sticky under the app
+header, so it stays reachable while scrolling from one section to the other.
+`SelectableMyPollCard` / `SelectableSharedPollCard` connect the existing cards
+(which gained optional `selectable` / `selected` / `onSelectedChange` props).
+The export URL lists ids in dashboard order, owned polls first.
 
 Design-system alignment (`design-system/polling-app/MASTER.md`, Micro-interactions,
 teal primary / orange CTA, Plus Jakarta Sans) and `ui-ux-pro-max` multi-select

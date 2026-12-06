@@ -2,11 +2,16 @@ import Link from "next/link";
 import { requireUser } from "@/lib/auth-guards";
 import { getMyPolls, getSharedPolls, getGrantedPolls } from "@/lib/queries/polls";
 import {
-  SharedPollCard,
+  isSharedPollExportable,
   type SharedPollCardData,
   type MyPollCardData,
 } from "@/components/poll/poll-card";
-import { MyPollsExportGrid } from "@/components/poll/my-polls-export-grid";
+import {
+  ExportSelectionProvider,
+  ExportSelectionToolbar,
+  SelectableMyPollCard,
+  SelectableSharedPollCard,
+} from "@/components/poll/my-polls-export-grid";
 import { Button } from "@/components/ui/button";
 import { Inbox, PlusCircle } from "lucide-react";
 
@@ -64,8 +69,17 @@ export default async function DashboardPage() {
       })),
   ];
 
+  // One selection spans both sections: owned polls + shared polls the viewer
+  // holds a results-capable grant on (invite-only shares have no results access).
+  const exportableIds = [
+    ...myPollCards.map((p) => p.id),
+    ...sharedWithMe.filter(isSharedPollExportable).map((p) => p.id),
+  ];
+
   return (
+    <ExportSelectionProvider exportableIds={exportableIds}>
     <div className="space-y-12">
+      <ExportSelectionToolbar />
       <section aria-labelledby="my-polls-heading">
         <div className="mb-6 flex items-center justify-between gap-4">
           <h2
@@ -92,7 +106,11 @@ export default async function DashboardPage() {
             }
           />
         ) : (
-          <MyPollsExportGrid polls={myPollCards} />
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {myPollCards.map((p) => (
+              <SelectableMyPollCard key={p.id} poll={p} />
+            ))}
+          </div>
         )}
       </section>
 
@@ -112,12 +130,13 @@ export default async function DashboardPage() {
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {sharedWithMe.map((p) => (
-              <SharedPollCard key={p.id} poll={p} />
+              <SelectableSharedPollCard key={p.id} poll={p} />
             ))}
           </div>
         )}
       </section>
     </div>
+    </ExportSelectionProvider>
   );
 }
 

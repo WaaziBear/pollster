@@ -110,11 +110,47 @@ export type SharedPollCardData = {
   role?: "EDITOR" | "RESULTS_VIEWER" | null;
 };
 
-export function SharedPollCard({ poll }: { poll: SharedPollCardData }) {
+/**
+ * A shared poll is exportable only when the viewer holds a GRANT (EDITOR or
+ * RESULTS_VIEWER): those are the roles requireResultsAccess allows. Invite-only
+ * shared polls have no results access, so they get no export checkbox. The
+ * export route re-checks every id server-side regardless.
+ */
+export function isSharedPollExportable(poll: Pick<SharedPollCardData, "role">): boolean {
+  return poll.role === "EDITOR" || poll.role === "RESULTS_VIEWER";
+}
+
+export function SharedPollCard({
+  poll,
+  selectable = false,
+  selected = false,
+  onSelectedChange,
+}: {
+  poll: SharedPollCardData;
+  /** When true, renders a selection checkbox for the bulk Excel export.
+   *  Only grantees (EDITOR / RESULTS_VIEWER) have results access. */
+  selectable?: boolean;
+  selected?: boolean;
+  onSelectedChange?: (checked: boolean) => void;
+}) {
   return (
-    <Card className="group flex flex-col hover:border-primary/40 hover:shadow-md">
+    <Card
+      className={cn(
+        "group flex flex-col hover:border-primary/40 hover:shadow-md",
+        selected && "border-primary ring-2 ring-primary/40"
+      )}
+    >
       <CardHeader>
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex items-start gap-2">
+          {selectable && (
+            <Checkbox
+              checked={selected}
+              onCheckedChange={(v) => onSelectedChange?.(v === true)}
+              aria-label={`Select "${poll.title}" for export`}
+              className="mt-1"
+            />
+          )}
+          <div className="flex flex-1 items-start justify-between gap-2">
           <CardTitle className="line-clamp-2 font-heading">{poll.title}</CardTitle>
           <div className="flex flex-wrap justify-end gap-1.5">
             {/* Relationship (grantees only; invitees are conveyed by the section). */}
@@ -129,6 +165,7 @@ export function SharedPollCard({ poll }: { poll: SharedPollCardData }) {
             )}
             {/* Per-user status for everyone who can answer (published polls). */}
             {poll.isPublished && <ResponseStatusBadge status={poll.responseStatus} />}
+          </div>
           </div>
         </div>
         <p className="text-sm text-muted-foreground">
